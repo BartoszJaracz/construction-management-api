@@ -16,6 +16,17 @@ from app.schemas.exceptions import (
           project_not_found,
           database_error
      )
+from app.services.element_service import (
+     get_top5_elements as get_top5_elements_service,
+     get_elements_without_calculations as get_elements_without_calculations_service,
+     get_element as get_element_service,
+     create_element as create_element_service,
+     delete_element as delete_element_service,
+     update_element_dimensions as update_element_dimensions_service
+)
+from app.services.calculation_service import (
+     get_latest_calculation as get_latest_calculation_service
+)
 from app.schemas.common import MessageResponse
 from app.dependencies import get_current_user, require_admin
 import logging
@@ -38,15 +49,7 @@ def get_top5_elements(
      db: Session = Depends(get_db)
      ) -> list[ElementResponse]:
      
-     result = db.execute(
-          text("""SELECT TOP 5 *
-               FROM StructuralElement se
-               ORDER BY se.CreatedAt DESC;""")
-     )
-     
-     return [
-          row._mapping for row in result.all()
-     ]
+     return get_top5_elements_service(db)
      
 #get elements without calculations
 @router.get(
@@ -58,13 +61,7 @@ def get_elements_without_calculations(
      db: Session = Depends(get_db)
 ) -> list[ElementWithoutCalculationsResponse]:
      
-     result = db.execute(
-          text("""SELECT * FROM vw_ElementsWithoutCalculations vewc;""")
-     )
-     
-     return [
-          row._mapping for row in result.all()
-     ]
+     return get_elements_without_calculations_service(db)
           
 #get element with ElementId
 @router.get(
@@ -77,22 +74,12 @@ def get_element(
      db: Session = Depends(get_db)
      ) -> ElementResponse:
      
-     result = db.execute(
-          text("""
-               SELECT * FROM StructuralElement se
-               WHERE se.ElementId = :element_id;
-          """),
-          {"element_id": element_id}
-     )
+     result = get_element_service(db, element_id)
      
-     row = result.fetchone()
-     
-     if row is None:
+     if result is None:
           element_not_found(element_id) 
      
-     return ElementResponse(
-          **row._mapping
-     )
+     return ElementResponse(**result)
 
 #get LATEST calculations with ElementId
 @router.get(
@@ -104,22 +91,12 @@ def get_latest_calculation(
      element_id: int,
      db: Session= Depends(get_db)
 ) -> CalculationResponse:
-     result = db.execute(
-          text("""
-               SELECT * FROM vw_LatestCalculationsPerElement vlcpe
-               WHERE vlcpe.ElementId = :element_id AND vlcpe.isLatest = 1;    
-          """),
-          {"element_id": element_id}
-     )
-     
-     row = result.fetchone()
-     
-     if row is None:
+     result = get_latest_calculation_service(db, element_id)
+      
+     if result is None:
           latest_calculation_not_found(element_id)
      
-     return CalculationResponse(
-          **row._mapping
-     )
+     return CalculationResponse(**result)
 
 #create new element
 @router.post(
@@ -133,29 +110,16 @@ def create_element(
      db: Session = Depends(get_db)
 ) -> ElementMessageResponse:
      try:
-          result = db.execute(
-               text("""
-                    EXEC sp_AddStructuralElement
-                         @ProjectId = :ProjectId,
-                         @ElementTypeId = :ElementTypeId,
-                         @Name = :Name,
-                         @Dimensions = :Dimensions,
-                         @TechnicalParameters = :TechnicalParameters;
-               """),
-               element.model_dump()
-          )
-          element_id = result.scalar()
-          db.commit()
+          element_data = element.model_dump(mode="json")
+          element_id = create_element_service(db, element_data)
           
      except ProgrammingError as e:
-          db.rollback()
           if "50001" in str(e):
                project_not_found(element.ProjectId)
           logger.exception("Database error")
           database_error("Cannot create new element")
      
      except Exception:
-          db.rollback()
           logger.exception("Database error")
           database_error("Cannot create new element")
           
@@ -175,25 +139,16 @@ def delete_element(
      db: Session = Depends(get_db)
 ) -> None:
      try:
-          result = db.execute(
-               text("""
-                    DELETE FROM StructuralElement
-                    WHERE ElementId = :element_id;
-               """),
-               {"element_id": element_id}
-          )
-           
-          db.commit()
+          deleted = delete_element_service(db, element_id)
      
      except Exception:
-          db.rollback()
           logger.exception("Database error")
           raise HTTPException(
                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                detail= f"Cannot delete Element with ID {element_id}"
           )
           
-     if result.rowcount == 0:
+     if deleted == 0:
           element_not_found(element_id)
           
      
@@ -210,31 +165,22 @@ def update_element_dimensions(
      db: Session = Depends(get_db)
 ) -> MessageResponse:
      try:
-          result = db.execute(
-               text("""
-                    UPDATE StructuralElement
-                    SET Dimensions = :new_dimensions
-                    WHERE ElementId = :element_id
-               """),
-               {
-                    "element_id": element_id,
-                    "new_dimensions": new_dimensions
-               }
+          updated = update_element_dimensions_service(
+               db,
+               element_id,
+               new_dimensions
           )
                
-          db.commit()
-               
      except Exception:
-          db.rollback()
           logger.exception("Database error")
           raise HTTPException(
                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                detail=f"Cannot update element with ID {element_id}"
           )
      
-     if result.rowcount == 0:
+     if updated == 0:
           element_not_found(element_id)
      
      return MessageResponse(
-          message=f"Element with ID {element_id} set new element dimensions: {new_dimensions}"
+          message=f"Dimensions of element {element_id} updated successfully."
      )
